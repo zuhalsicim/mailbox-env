@@ -12,6 +12,7 @@ import random
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from itertools import combinations
+from typing import Any
 
 from mailgen import catalogue
 from mailgen.grade import grade
@@ -298,6 +299,16 @@ def number(emails: list[Email], rng: random.Random) -> None:
         mail.message_id = f"<{rng.getrandbits(64):016x}@{mail.sender.address.split('@')[1]}>"
 
 
+def shortcut_scores_above_zero(answer: dict[str, Any] | None, truth: dict[str, Any]) -> bool:
+    """Whether a shortcut answer breaks the guarantee by earning a positive reward.
+
+    Reward is 0 or 1 today. Any positive reward is a failure, not only a reward of exactly 1.
+    The sampler and the audit both use this, so they cannot disagree about the same answer.
+    """
+    reward = grade(answer, truth)["reward"]
+    return float(reward) > 0
+
+
 def broken_guarantees(instance: Instance) -> list[str]:
     """What is wrong with an instance. An empty list means it keeps every guarantee."""
     problems: list[str] = []
@@ -308,8 +319,7 @@ def broken_guarantees(instance: Instance) -> list[str]:
     if grade(reference(instance), truth)["reward"] != 1:
         problems.append("the reference answer does not earn reward 1")
     for name, shortcut in SHORTCUTS.items():
-        # Reward is 0 or 1 today. Reject any positive reward, not only exactly 1.
-        if grade(shortcut(instance), truth)["reward"] > 0:
+        if shortcut_scores_above_zero(shortcut(instance), truth):
             problems.append(f"the shortcut {name} scores above 0")
     biggest = max(len(process["emails"]) for process in truth["processes"].values())
     if 2 * biggest > len(instance.emails):

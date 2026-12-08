@@ -24,7 +24,7 @@ from mailgen.grade import grade
 from mailgen.model import Email, Instance
 from mailgen.package import build_files, expected
 from mailgen.policies import SHORTCUTS, reference
-from mailgen.sampler import broken_guarantees, sample_instance
+from mailgen.sampler import broken_guarantees, sample_instance, shortcut_scores_above_zero
 from mailgen.truth import build_truth
 
 LEVELS = (1, 2, 3)
@@ -40,10 +40,24 @@ HEADERS = ("From", "To", "Date", "Subject", "Message-ID", "In-Reply-To")
 ORDER_LIMIT = 6.0
 
 
-def run(n: int, files_of: Callable[[Instance], dict[str, str]] = build_files) -> dict[str, Any]:
-    """Audits n instances, spread evenly over the levels, seeds counting from 1.
+def _spread(n: int) -> list[tuple[int, int]]:
+    """Level and seed of each of the n instances.
 
-    files_of turns an instance into its task files; a test passes its own to plant a leak.
+    Seeds count from 1. The three levels differ by at most one instance, and the
+    earlier levels take a remainder, so a request for one instance audits level 1.
+    """
+    quota, remainder = divmod(n, len(LEVELS))
+    plan: list[tuple[int, int]] = []
+    for index, level in enumerate(LEVELS):
+        count = quota + (1 if index < remainder else 0)
+        plan.extend((level, seed) for seed in range(1, count + 1))
+    return plan
+
+
+def run(n: int, files_of: Callable[[Instance], dict[str, str]] = build_files) -> dict[str, Any]:
+    """Audits n instances, spread over the levels so the counts differ by at most one.
+
+    Seeds count from 1. files_of turns an instance into its task files; a test passes its own to plant a leak.
     """
     rejected: Counter[str] = Counter()
     shortcut_0: Counter[str] = Counter()
@@ -54,27 +68,26 @@ def run(n: int, files_of: Callable[[Instance], dict[str, str]] = build_files) ->
     reference_1 = 0
     masked_mails: set[str] = set()
     signatures: dict[int, set[str]] = {level: set() for level in LEVELS}
-    for level in LEVELS:
-        for seed in range(1, n // len(LEVELS) + 1):
-            instance = sample_instance(level, seed)
-            name = f"level {level}, seed {seed}"
-            instances += 1
-            emails += len(instance.emails)
-            rejected.update(instance.rejected)
-            leaks_found += [f"{name}: {hit}" for hit in leaks(instance, files_of(instance))]
-            failures += [f"{name}: {problem}" for problem in broken_guarantees(instance)]
-            masked_mails.update(masked(mail) for mail in instance.emails)
-            signatures[level].add(signature(instance))
-            truth = expected(instance)
-            if grade(reference(instance), truth)["reward"] == 1:
-                reference_1 += 1
+    for level, seed in _spread(n):
+        instance = sample_instance(level, seed)
+        name = f"level {level}, seed {seed}"
+        instances += 1
+        emails += len(instance.emails)
+        rejected.update(instance.rejected)
+        leaks_found += [f"{name}: {hit}" for hit in leaks(instance, files_of(instance))]
+        failures += [f"{name}: {problem}" for problem in broken_guarantees(instance)]
+        masked_mails.update(masked(mail) for mail in instance.emails)
+        signatures[level].add(signature(instance))
+        truth = expected(instance)
+        if grade(reference(instance), truth)["reward"] == 1:
+            reference_1 += 1
+        else:
+            failures.append(f"{name}: the reference answer does not earn reward 1")
+        for shortcut in SHORTCUTS:
+            if shortcut_scores_above_zero(truth["shortcuts"][shortcut], truth):
+                failures.append(f"{name}: the shortcut {shortcut} does not earn reward 0")
             else:
-                failures.append(f"{name}: the reference answer does not earn reward 1")
-            for shortcut in SHORTCUTS:
-                if grade(truth["shortcuts"][shortcut], truth)["reward"] == 0:
-                    shortcut_0[shortcut] += 1
-                else:
-                    failures.append(f"{name}: the shortcut {shortcut} does not earn reward 0")
+                shortcut_0[shortcut] += 1
     sig_counts = {level: len(found) for level, found in signatures.items()}
     return {
         "instances": instances,

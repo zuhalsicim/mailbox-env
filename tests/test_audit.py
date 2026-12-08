@@ -19,6 +19,28 @@ def test_clean_instances_have_no_leak(instance):
     assert audit.leaks(instance, build_files(instance)) == []
 
 
+def test_every_requested_instance_is_audited(monkeypatch):
+    """A request for one instance audits one, and the level counts differ by at most one."""
+    seen: list[tuple[int, int]] = []
+    cached: dict[str, object] = {}
+
+    def spy(level: int, seed: int):
+        seen.append((level, seed))
+        if "instance" not in cached:
+            cached["instance"] = sample_instance(1, 1)
+        return cached["instance"]
+
+    monkeypatch.setattr(audit, "sample_instance", spy)
+    assert audit.run(1)["instances"] == 1
+    assert seen == [(1, 1)]
+    seen.clear()
+    assert audit.run(2)["instances"] == 2
+    assert seen == [(1, 1), (2, 1)]
+    seen.clear()
+    assert audit.run(4)["instances"] == 4
+    assert seen == [(1, 1), (1, 2), (2, 1), (3, 1)]
+
+
 def test_small_audit_passes():
     report = audit.run(6)
     assert report["passed"]
